@@ -1,0 +1,338 @@
+fari 4
+
+# Modus canonical application state, preset catalog, refresh/bandwidth
+# classification, toggle/restore selection rules, and Low Power Mode automation.
+# Compiled to FariAppStateGen.swift via `faric swift -namespace FariAppState`.
+
+export choice PresetId derives Data, Eq
+    Crisp
+    Crisp60
+    Balanced
+    Quiet100
+    Quiet
+    IceCold
+    Native4K
+end
+
+export choice MatchedPreset derives Data, Eq
+    Crisp
+    Crisp60
+    Balanced
+    Quiet100
+    Quiet
+    IceCold
+    Native4K
+    Custom
+end
+
+export choice QuietChoiceId derives Data, Eq
+    Quiet2560
+    Balanced3008
+    Crisp3360
+    IceCold1920
+end
+
+export choice RefreshTier derives Data, Eq
+    Low
+    Standard
+    High
+end
+
+export choice ThermalProfile derives Data, Eq
+    IceCold
+    Quiet
+    Balanced
+    FullPerformance
+end
+
+export choice StatusIconKind derives Data, Eq
+    Disconnected
+    QuietSnowflake
+    ActiveDisplay
+end
+
+export choice ToggleVerb derives Data, Eq
+    SwitchToQuiet
+    Restore
+end
+
+export choice ToggleTarget derives Data, Eq
+    QuietPreset
+    RestorePreset
+    DefaultCrisp
+end
+
+export choice PowerEffect derives Data, Eq
+    NoOp
+    ApplyQuiet
+    ApplyQuietAndSaveRestore
+    ApplyRestore
+end
+
+export choice DisplayPhase derives Data, Eq
+    Disconnected
+    ActiveCrisp
+    ActiveQuiet
+end
+
+export choice DisplayEvent derives Data, Eq
+    ConnectCrisp
+    ConnectQuiet
+    Disconnect
+    SwitchToQuiet
+    SwitchToCrisp
+    EnterLowPowerAuto
+    ExitLowPowerAuto
+end
+
+export record PresetSpec derives Data, Eq
+    width      : Range<640, 16384>
+    height     : Range<480, 16384>
+    hi_dpi     : Bool
+    refresh_hz : Range<1, 480>
+end
+
+# Canonical mode specifications for all curated Modus presets.
+export decision preset_spec(preset: PresetId) -> PresetSpec ! {}
+    return match preset
+        Crisp    -> PresetSpec(3360, 1890, true,  100)
+        Crisp60  -> PresetSpec(3360, 1890, true,  60)
+        Balanced -> PresetSpec(3008, 1692, true,  60)
+        Quiet100 -> PresetSpec(2560, 1440, true,  100)
+        Quiet    -> PresetSpec(2560, 1440, true,  60)
+        IceCold  -> PresetSpec(1920, 1080, true,  60)
+        Native4K -> PresetSpec(3840, 2160, false, 60)
+    end
+end
+
+# Map a Quiet Preset submenu choice to its underlying curated preset.
+export decision quiet_choice_preset(choice: QuietChoiceId) -> PresetId ! {}
+    return match choice
+        Quiet2560    -> PresetId.Quiet
+        Balanced3008 -> PresetId.Balanced
+        Crisp3360    -> PresetId.Crisp60
+        IceCold1920  -> PresetId.IceCold
+    end
+end
+
+# Classify a live CGDisplayMode tuple against the curated preset catalog.
+export refrain classify_preset(
+    width: Range<1, 16384>,
+    height: Range<1, 16384>,
+    hi_dpi: Bool,
+    refresh_hz: Range<1, 480>
+) -> MatchedPreset ! {}
+    if hi_dpi and width == 3360 and height == 1890 and refresh_hz == 100
+        return MatchedPreset.Crisp
+    end
+    if hi_dpi and width == 3360 and height == 1890 and refresh_hz == 60
+        return MatchedPreset.Crisp60
+    end
+    if hi_dpi and width == 3008 and height == 1692 and refresh_hz == 60
+        return MatchedPreset.Balanced
+    end
+    if hi_dpi and width == 2560 and height == 1440 and refresh_hz == 100
+        return MatchedPreset.Quiet100
+    end
+    if hi_dpi and width == 2560 and height == 1440 and refresh_hz == 60
+        return MatchedPreset.Quiet
+    end
+    if hi_dpi and width == 1920 and height == 1080 and refresh_hz == 60
+        return MatchedPreset.IceCold
+    end
+    if not hi_dpi and width == 3840 and height == 2160 and refresh_hz == 60
+        return MatchedPreset.Native4K
+    end
+    return MatchedPreset.Custom
+end
+
+# Refresh rate tier classification (<=60 Hz chill, 61..90 Hz standard, >=91 Hz high).
+export decision classify_refresh_tier(refresh_hz: Range<1, 480>) -> RefreshTier ! {}
+    return match refresh_hz
+        1..60  -> RefreshTier.Low
+        61..90 -> RefreshTier.Standard
+        _      -> RefreshTier.High
+    end
+end
+
+# Exact rendered pixel throughput (pixelWidth * pixelHeight * refreshHz).
+export refrain pixels_per_second(
+    width: Range<1, 16384>,
+    height: Range<1, 16384>,
+    hi_dpi: Bool,
+    refresh_hz: Range<1, 480>
+) -> UInt ! {}
+    let scale = if hi_dpi then 2 else 1
+    let pw = width * scale
+    let ph = height * scale
+    return pw * ph * refresh_hz
+end
+
+# Whether a mode qualifies as Quiet (matches chosen quiet preset, OR <=60 Hz
+# and at or below default Quiet throughput: 2560x1440 HiDPI @ 60 Hz = 884,736,000 px/s).
+export refrain is_quiet_mode(
+    matches_quiet_preset: Bool,
+    width: Range<1, 16384>,
+    height: Range<1, 16384>,
+    hi_dpi: Bool,
+    refresh_hz: Range<1, 480>
+) -> Bool ! {}
+    if matches_quiet_preset
+        return true
+    end
+    if refresh_hz > 60
+        return false
+    end
+    let pps = pixels_per_second(width, height, hi_dpi, refresh_hz)
+    return pps <= 884736000
+end
+
+# Thermal / GPU bandwidth profile classification for a display mode.
+export refrain classify_thermal_profile(
+    width: Range<1, 16384>,
+    height: Range<1, 16384>,
+    hi_dpi: Bool,
+    refresh_hz: Range<1, 480>
+) -> ThermalProfile ! {}
+    let pps = pixels_per_second(width, height, hi_dpi, refresh_hz)
+    if refresh_hz <= 60 and pps <= 550000000
+        return ThermalProfile.IceCold
+    end
+    if refresh_hz <= 60 and pps <= 884736000
+        return ThermalProfile.Quiet
+    end
+    if pps <= 1600000000
+        return ThermalProfile.Balanced
+    end
+    return ThermalProfile.FullPerformance
+end
+
+# Rounded integer percentage reduction in pixel throughput relative to baseline.
+export refrain savings_percent(
+    mode_pps: Range<0, 1000000000000>,
+    baseline_pps: Range<0, 1000000000000>
+) -> UInt ! {}
+    if baseline_pps == 0
+        return 0
+    end
+    if mode_pps >= baseline_pps
+        return 0
+    end
+    let diff = baseline_pps - mode_pps
+    let num = diff * 200 + baseline_pps
+    let den = baseline_pps * 2
+    if den == 0
+        return 0
+    end
+    return num / den
+end
+
+# Whether a mode width is eligible for the "All Modes" submenu (>= 1280 pt).
+export refrain should_include_all_mode(width: Range<1, 16384>) -> Bool ! {}
+    return width >= 1280
+end
+
+# Status bar SF Symbol selection for Modus.
+export decision status_icon_kind(connected: Bool, is_quiet: Bool) -> StatusIconKind ! {}
+    return match connected | is_quiet
+        false | _     -> StatusIconKind.Disconnected
+        true  | true  -> StatusIconKind.QuietSnowflake
+        true  | false -> StatusIconKind.ActiveDisplay
+    end
+end
+
+# Instant toggle label verb (Option-click and top menu action).
+export decision resolve_toggle_verb(at_quiet: Bool) -> ToggleVerb ! {}
+    return match at_quiet
+        true  -> ToggleVerb.Restore
+        false -> ToggleVerb.SwitchToQuiet
+    end
+end
+
+# Instant toggle target resolution: if currently at quiet preset, restore saved
+# preset (falling back to default Crisp if restore equals quiet); else switch to quiet.
+export decision resolve_toggle_target(
+    at_quiet: Bool,
+    restore_equals_quiet: Bool
+) -> ToggleTarget ! {}
+    return match at_quiet | restore_equals_quiet
+        false | _     -> ToggleTarget.QuietPreset
+        true  | true  -> ToggleTarget.DefaultCrisp
+        true  | false -> ToggleTarget.RestorePreset
+    end
+end
+
+# Save current mode as restorePreset after toggling from non-quiet -> quiet succeeds.
+export decision should_save_restore_on_toggle(
+    at_quiet: Bool,
+    apply_succeeded: Bool
+) -> Bool ! {}
+    return match at_quiet | apply_succeeded
+        false | true -> true
+        _     | _    -> false
+    end
+end
+
+# Remember a manually applied mode as restorePreset when it differs from quietPreset.
+export decision should_remember_restore_on_apply(
+    remember_requested: Bool,
+    target_is_quiet: Bool,
+    apply_succeeded: Bool
+) -> Bool ! {}
+    return match remember_requested | target_is_quiet | apply_succeeded
+        true | false | true -> true
+        _    | _     | _    -> false
+    end
+end
+
+# Reset restorePreset back to defaultCrisp when the user selects a quietPreset
+# equal to the stored restorePreset.
+export decision should_reset_restore_to_default(restore_equals_new_quiet: Bool) -> Bool ! {}
+    return match restore_equals_new_quiet
+        true  -> true
+        false -> false
+    end
+end
+
+# Side effect when the user changes quietPreset while Auto Low Power is active.
+export decision quiet_preset_change_effect(
+    auto_low_power: Bool,
+    low_power_enabled: Bool
+) -> PowerEffect ! {}
+    return match auto_low_power | low_power_enabled
+        true | true -> PowerEffect.ApplyQuiet
+        _    | _    -> PowerEffect.NoOp
+    end
+end
+
+# Checked Auto-switch with Low Power Mode transition rule.
+export decision power_state_effect(
+    auto_low_power: Bool,
+    connected: Bool,
+    low_power_enabled: Bool,
+    at_quiet: Bool
+) -> PowerEffect ! {}
+    return match auto_low_power | connected | low_power_enabled | at_quiet
+        false | _     | _     | _     -> PowerEffect.NoOp
+        _     | false | _     | _     -> PowerEffect.NoOp
+        true  | true  | true  | false -> PowerEffect.ApplyQuietAndSaveRestore
+        true  | true  | true  | true  -> PowerEffect.NoOp
+        true  | true  | false | true  -> PowerEffect.ApplyRestore
+        true  | true  | false | false -> PowerEffect.NoOp
+    end
+end
+
+# Checked display connection / mode phase state machine.
+export decision next_display_phase(phase: DisplayPhase, event: DisplayEvent) -> DisplayPhase ! {}
+    return match phase | event
+        _            | Disconnect        -> DisplayPhase.Disconnected
+        _            | ConnectCrisp      -> DisplayPhase.ActiveCrisp
+        _            | ConnectQuiet      -> DisplayPhase.ActiveQuiet
+        Disconnected | _                 -> DisplayPhase.Disconnected
+        ActiveCrisp  | SwitchToQuiet     -> DisplayPhase.ActiveQuiet
+        ActiveCrisp  | EnterLowPowerAuto -> DisplayPhase.ActiveQuiet
+        ActiveQuiet  | SwitchToCrisp     -> DisplayPhase.ActiveCrisp
+        ActiveQuiet  | ExitLowPowerAuto  -> DisplayPhase.ActiveCrisp
+        _            | _                 -> phase
+    end
+end

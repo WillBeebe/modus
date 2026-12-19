@@ -1,0 +1,165 @@
+fari 4
+
+# Checked Modus status bar NSMenu surface and Quiet Preset selection machine.
+# Drives the AppKit status bar NSMenu via `FariMenu.buildNSMenu(from:title:onIntent:)`.
+# Compiled to FariMenuGen.swift via `faric swift -namespace FariMenu`.
+
+type ModeKey = Ascii<1, 96>
+type LabelText = Utf8<1, 160>
+type OptionalText = Utf8<0, 160>
+
+choice QuietPresetSelection
+    Quiet2560
+    Balanced3008
+    Crisp3360
+    IceCold1920
+end
+
+record PresetRow
+    available : Bool
+    selected  : Bool
+    label     : LabelText
+end
+
+record QuietChoiceRow
+    available : Bool
+    selected  : Bool
+    label     : LabelText
+end
+
+record AllModeRow
+    key      : ModeKey
+    label    : LabelText
+    selected : Bool
+end
+
+record ConnectedMenuData
+    display_name     : LabelText
+    now_summary      : LabelText
+    power_summary    : LabelText
+    has_error        : Bool
+    error_text       : OptionalText
+    toggle_title     : LabelText
+    toggle_disabled  : Bool
+    preset_crisp     : PresetRow
+    preset_crisp60   : PresetRow
+    preset_balanced  : PresetRow
+    preset_quiet100  : PresetRow
+    preset_quiet     : PresetRow
+    preset_ice_cold  : PresetRow
+    preset_native_4k : PresetRow
+    all_modes        : Window<AllModeRow, 48>
+    quiet_2560       : QuietChoiceRow
+    quiet_3008       : QuietChoiceRow
+    quiet_3360       : QuietChoiceRow
+    quiet_1920       : QuietChoiceRow
+end
+
+choice ConnectionState
+    Disconnected
+    Connected(data: ConnectedMenuData)
+end
+
+record DisplayMenuModel
+    connection     : ConnectionState
+    auto_low_power : Bool
+end
+
+choice DisplayMenuIntent
+    ToggleQuietCrisp
+    SelectPresetCrisp
+    SelectPresetCrisp60
+    SelectPresetBalanced
+    SelectPresetQuiet100
+    SelectPresetQuiet
+    SelectPresetIceCold
+    SelectPresetNative4K
+    SelectDisplayMode(key: ModeKey)
+    ToggleAutoLowPower
+    SelectQuietChoice2560
+    SelectQuietChoice3008
+    SelectQuietChoice3360
+    SelectQuietChoice1920
+    OpenDisplaySettings
+    QuitApp
+end
+
+decision apply_quiet_selection(
+    state: QuietPresetSelection,
+    event: DisplayMenuIntent
+) -> QuietPresetSelection ! {}
+    return match state | event
+        _ | SelectQuietChoice2560 -> Quiet2560
+        _ | SelectQuietChoice3008 -> Balanced3008
+        _ | SelectQuietChoice3360 -> Crisp3360
+        _ | SelectQuietChoice1920 -> IceCold1920
+        _ | _                     -> state
+    end
+end
+
+export surface display_menu(m: DisplayMenuModel) emits DisplayMenuIntent using apply_quiet_selection from Quiet2560
+    match m.connection
+        Disconnected ->
+            text(value="No external display connected")
+            text(class="divider", value="-")
+            button(label="Auto-switch with Low Power Mode", text="Auto-switch with Low Power Mode", pressed=m.auto_low_power, activate=ToggleAutoLowPower)
+            text(class="divider", value="-")
+            button(label="Open Display Settings...", text="Open Display Settings...", activate=OpenDisplaySettings)
+            button(label="Quit Modus", text="Quit Modus", activate=QuitApp)
+        Connected(data) ->
+            text(value=data.display_name)
+            text(value=data.now_summary)
+            text(value=data.power_summary)
+            when data.has_error
+                text(value=data.error_text)
+            end
+            text(class="divider", value="-")
+            button(label=data.toggle_title, text=data.toggle_title, disabled=data.toggle_disabled, activate=ToggleQuietCrisp)
+            text(class="divider", value="-")
+            when data.preset_crisp.available
+                button(label=data.preset_crisp.label, text=data.preset_crisp.label, pressed=data.preset_crisp.selected, activate=SelectPresetCrisp)
+            end
+            when data.preset_crisp60.available
+                button(label=data.preset_crisp60.label, text=data.preset_crisp60.label, pressed=data.preset_crisp60.selected, activate=SelectPresetCrisp60)
+            end
+            when data.preset_balanced.available
+                button(label=data.preset_balanced.label, text=data.preset_balanced.label, pressed=data.preset_balanced.selected, activate=SelectPresetBalanced)
+            end
+            when data.preset_quiet100.available
+                button(label=data.preset_quiet100.label, text=data.preset_quiet100.label, pressed=data.preset_quiet100.selected, activate=SelectPresetQuiet100)
+            end
+            when data.preset_quiet.available
+                button(label=data.preset_quiet.label, text=data.preset_quiet.label, pressed=data.preset_quiet.selected, activate=SelectPresetQuiet)
+            end
+            when data.preset_ice_cold.available
+                button(label=data.preset_ice_cold.label, text=data.preset_ice_cold.label, pressed=data.preset_ice_cold.selected, activate=SelectPresetIceCold)
+            end
+            when data.preset_native_4k.available
+                button(label=data.preset_native_4k.label, text=data.preset_native_4k.label, pressed=data.preset_native_4k.selected, activate=SelectPresetNative4K)
+            end
+            group(label="All Modes")
+                each mode in data.all_modes key mode.key
+                    button(label=mode.label, text=mode.label, pressed=mode.selected, activate=SelectDisplayMode(mode.key))
+                end
+            end
+            text(class="divider", value="-")
+            button(label="Auto-switch with Low Power Mode", text="Auto-switch with Low Power Mode", pressed=m.auto_low_power, activate=ToggleAutoLowPower)
+            group(label="Quiet Preset")
+                when data.quiet_2560.available
+                    button(label=data.quiet_2560.label, text=data.quiet_2560.label, pressed=data.quiet_2560.selected, activate=SelectQuietChoice2560)
+                end
+                when data.quiet_3008.available
+                    button(label=data.quiet_3008.label, text=data.quiet_3008.label, pressed=data.quiet_3008.selected, activate=SelectQuietChoice3008)
+                end
+                when data.quiet_3360.available
+                    button(label=data.quiet_3360.label, text=data.quiet_3360.label, pressed=data.quiet_3360.selected, activate=SelectQuietChoice3360)
+                end
+                when data.quiet_1920.available
+                    button(label=data.quiet_1920.label, text=data.quiet_1920.label, pressed=data.quiet_1920.selected, activate=SelectQuietChoice1920)
+                end
+            end
+            text(class="divider", value="-")
+            button(label="Open Display Settings...", text="Open Display Settings...", activate=OpenDisplaySettings)
+            button(label="Quit Modus", text="Quit Modus", activate=QuitApp)
+    end
+end
